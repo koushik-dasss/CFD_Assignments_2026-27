@@ -1,0 +1,127 @@
+$ docker network create redis-net
+Expected: network ID.
+$ docker volume create redis_data
+Expected: redis_data
+$ docker run -d --name redis-cache --network redis-net \
+  -v redis_data:/data redis:7-alpine \
+  redis-server --appendonly yes --appendfsync everysec
+Expected: container ID.
+$ docker exec redis-cache redis-cli ping
+Expected: PONG (retry if Redis is still starting).
+
+Redis is deployed without a published host port, on a dedicated network for this lab.
+
+------------------------------------------------------------------------------
+Q4(b) Create a Node.js or Python application that connects to Redis.
+------------------------------------------------------------------------------
+Solution:
+
+File: q4/app.py
+
+import redis
+import os
+import sys
+
+r = redis.Redis(
+    host=os.getenv("REDIS_HOST", "redis-cache"),
+    port=6379,
+    decode_responses=True
+)
+
+if len(sys.argv) > 1 and sys.argv[1] == "set":
+    r.set("college", "Engineering College")
+    print("Value stored successfully")
+else:
+    print("Stored value:", r.get("college"))
+
+File: q4/Dockerfile
+
+FROM python:3.12-slim
+WORKDIR /app
+RUN pip install --no-cache-dir redis
+COPY app.py .
+ENTRYPOINT ["python", "app.py"]
+
+$ docker build -t redis-app .
+Expected: pip installs the redis client and Docker builds redis-app:latest successfully.
+
+The Python client uses the Redis container name to connect on the shared user-defined network.
+
+------------------------------------------------------------------------------
+Q4(c) Store a sample key-value pair in Redis.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker run --rm --network redis-net redis-app set
+Expected: Value stored successfully
+
+This executes SET college "Engineering College" through the Python Redis client.
+
+------------------------------------------------------------------------------
+Q4(d) Retrieve the stored value through the application.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker run --rm --network redis-net redis-app
+Expected: Stored value: Engineering College
+
+$ docker exec redis-cache redis-cli GET college
+Expected: Engineering College
+
+------------------------------------------------------------------------------
+Q4(e) Configure Redis to use persistent storage.
+------------------------------------------------------------------------------
+Solution:
+
+The run command in (a) mounts redis_data at /data and enables AOF persistence using --appendonly yes --appendfsync everysec.
+
+$ docker exec redis-cache redis-cli CONFIG GET appendonly
+Expected:
+  appendonly
+  yes
+$ docker exec redis-cache redis-cli CONFIG GET appendfsync
+Expected:
+  appendfsync
+  everysec
+$ docker volume ls --filter name=redis_data
+Expected: local redis_data
+
+AOF logs write operations on disk; the volume retains the resulting files.
+
+------------------------------------------------------------------------------
+Q4(f) Stop and recreate the Redis container using the same volume.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker stop redis-cache
+Expected: redis-cache
+$ docker rm redis-cache
+Expected: redis-cache
+$ docker run -d --name redis-cache --network redis-net \
+  -v redis_data:/data redis:7-alpine \
+  redis-server --appendonly yes --appendfsync everysec
+Expected: a new container ID; existing redis_data volume reused.
+$ docker exec redis-cache redis-cli ping
+Expected: PONG once ready.
+
+------------------------------------------------------------------------------
+Q4(g) Verify whether the stored data is retained.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker run --rm --network redis-net redis-app
+Expected: Stored value: Engineering College
+
+Do not run the set command again before verification. The existing value proves persistence across normal container recreation.
+
+------------------------------------------------------------------------------
+Q4(h) Explain the role of Redis in improving application performance and
+      distinguish caching from persistent database storage.
+------------------------------------------------------------------------------
+Solution:
+
+Redis is an in-memory data store frequently used as a cache. On a cache hit, the application reads Redis instead of querying the primary database. On a cache miss, it queries the database, caches the result and returns it. This reduces repeated database queries and improves response time.
+
+Caching: Optimizes speed, stores frequently accessed or derived data, and may use expiry (TTL) or eviction. Persistent database storage: Holds authoritative application records and emphasizes durability and consistency. Redis can itself persist data using AOF or RDB snapshots; caching and persistence are not mutually exclusive. With everysec AOF, an abrupt crash can lose roughly the most recent second of writes.
+
+Core logic: Cache is for speed; persistence is for durability. This experiment demonstrates storage/retrieval and persistence, not a full cache-aside database integration.
