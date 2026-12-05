@@ -1,0 +1,121 @@
+Q7(a) Create and run two Nginx containers.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker run -d --name nginx1 -p 127.0.0.1:8071:80 nginx:alpine
+Expected: container ID.
+$ docker run -d --name nginx2 -p 127.0.0.1:8072:80 nginx:alpine
+Expected: container ID.
+$ docker ps --filter name=nginx
+Expected (relevant fields):
+  NAME     STATUS   PORTS
+  nginx1   Up       127.0.0.1:8071->80/tcp
+  nginx2   Up       127.0.0.1:8072->80/tcp
+
+Browser: http://localhost:8071 and http://localhost:8072 both show the Nginx welcome page.
+
+------------------------------------------------------------------------------
+Q7(b) Use Docker monitoring commands to observe their CPU and memory
+      utilization.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker stats --no-stream nginx1 nginx2
+Expected: a table with CPU %, MEM USAGE / LIMIT, MEM %, NET I/O, BLOCK I/O and PIDS. Sample values only:
+  NAME     CPU %    MEM USAGE / LIMIT
+  nginx1   0.10%    5MiB / 7.5GiB
+  nginx2   0.08%    5MiB / 7.5GiB
+
+$ docker stats nginx1 nginx2
+Expected: continuously updated resource usage. Press Ctrl+C to exit the display.
+
+$ docker top nginx1
+Expected: Nginx master and worker processes, with PIDs varying by host.
+$ docker logs nginx1
+Expected: Nginx initialization/access/error log messages.
+$ docker inspect nginx1
+Expected: JSON describing container state, configuration, networking and mounts.
+
+------------------------------------------------------------------------------
+Q7(c) Identify which container consumes more resources by generating
+      additional CPU activity in one container.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker exec -d nginx1 sh -c 'while true; do :; done'
+Expected: no terminal output; starts a CPU-intensive loop in nginx1.
+$ docker stats nginx1 nginx2
+Expected (illustrative, not measured):
+  NAME     CPU %     MEM USAGE / LIMIT
+  nginx1   98.00%    5.5MiB / 7.5GiB
+  nginx2    0.09%    5.0MiB / 7.5GiB
+
+Actual CPU and memory values depend on hardware, limits and other workloads. Docker CPU usage around 100% represents roughly one fully utilized logical CPU; multicore containers can exceed 100%.
+
+Observation: nginx1 consumes significantly more CPU. RAM may be similar because the loop mainly performs CPU work. Press Ctrl+C to exit stats, then terminate the workload by restarting nginx1:
+$ docker restart nginx1
+Expected: nginx1
+$ docker stats --no-stream nginx1 nginx2
+Expected: nginx1 returns toward idle CPU usage after restart.
+
+Do not leave the CPU loop running unnecessarily.
+
+------------------------------------------------------------------------------
+Q7(d) Deploy Grafana using its official Docker image.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker pull grafana/grafana
+Expected: image layers downloaded or "Image is up to date".
+$ docker volume create grafana_data
+Expected: grafana_data
+$ docker run -d --name grafana -p 127.0.0.1:3007:3000 \
+  -v grafana_data:/var/lib/grafana grafana/grafana
+Expected: Grafana container ID.
+$ docker logs grafana
+Expected: startup logs including a message that the HTTP server is listening on port 3000.
+
+------------------------------------------------------------------------------
+Q7(e) Expose the Grafana web interface through an appropriate host port.
+------------------------------------------------------------------------------
+Solution:
+
+Open http://localhost:3007 after startup.
+Expected: Grafana login page.
+Default fresh-install credentials: admin / admin. Change the initial password if prompted.
+Expected after login: Grafana home interface.
+
+$ curl -s http://localhost:3007/api/health
+Expected (representative JSON): {"database":"ok","version":"<version>","commit":"<commit>"}
+
+Grafana is a visualization platform. A fresh Grafana deployment alone does not automatically show Docker CPU/memory graphs. A complete graphical container monitoring setup normally uses cAdvisor to expose metrics, Prometheus to scrape/store them, and Grafana with a Prometheus data source. The explicit assignment subparts request Docker stats monitoring and Grafana deployment; setting up that metrics stack is an optional extension, not a result claimed here.
+
+------------------------------------------------------------------------------
+Q7(f) Configure persistent storage for Grafana.
+------------------------------------------------------------------------------
+Solution:
+
+The named volume grafana_data is mounted at /var/lib/grafana. It retains the default SQLite database, saved dashboards, user accounts and other application data. Configuration files outside that data directory would need separate persistence if customized.
+
+$ docker volume inspect grafana_data
+Expected (relevant JSON fields):
+  "Driver": "local",
+  "Name": "grafana_data",
+  "Mountpoint": "<Docker data root>/volumes/grafana_data/_data"
+
+$ docker inspect grafana --format '{{range .Mounts}}{{println .Name .Destination}}{{end}}'
+Expected: grafana_data /var/lib/grafana
+
+------------------------------------------------------------------------------
+Q7(g) Explain why container monitoring is important when multiple applications
+      share the same Docker host.
+------------------------------------------------------------------------------
+Solution:
+
+Monitoring identifies high CPU usage, excessive memory consumption, disk/network bottlenecks and failing services. Since containers share the host's finite resources, monitoring helps detect contention, assign resource limits, plan capacity, improve performance and maintain availability.
+
+Core logic: docker stats provides direct runtime resource measurements; a collector and metrics backend are needed for historical graphs in Grafana.
+
+After recording outputs, optionally stop this experiment:
+$ docker stop nginx1 nginx2 grafana
+Expected: stopped container name(s): nginx1 nginx2 grafana. Persistent volumes remain.
