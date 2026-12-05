@@ -1,0 +1,151 @@
+File: q1/compose.yaml
+
+services:
+  mariadb:
+    image: mariadb:11.4
+    container_name: college-db
+    environment:
+      MARIADB_ROOT_PASSWORD: root123
+    volumes:
+      - college_data:/var/lib/mysql
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+
+volumes:
+  college_data:
+
+This defines the database container, its root password, a persistent named volume and a read-only initialization script. Create the SQL file in (b)-(c) before starting the service.
+
+------------------------------------------------------------------------------
+Q1(b) Create an initialization SQL file that creates a database named college
+      and a table named students.
+------------------------------------------------------------------------------
+Solution:
+
+File: q1/init.sql (first part)
+
+CREATE DATABASE IF NOT EXISTS college;
+USE college;
+
+CREATE TABLE students (
+    id INT PRIMARY KEY AUTO_INCREMENT,
+    name VARCHAR(50),
+    department VARCHAR(50)
+);
+
+Append the INSERT statement from (c) to this same file. The database and table are created by the MariaDB entrypoint on initial deployment.
+
+------------------------------------------------------------------------------
+Q1(c) Insert at least five student records through the initialization script.
+------------------------------------------------------------------------------
+Solution:
+
+Append to q1/init.sql:
+
+INSERT INTO students (name, department) VALUES
+('Rahul', 'CSE'),
+('Amit', 'ECE'),
+('Priya', 'CSE'),
+('Sneha', 'IT'),
+('Arjun', 'ME');
+
+Commands (from q1):
+$ docker compose config --quiet
+Expected: no output; exit status 0 if configuration is valid.
+
+$ docker compose up -d
+Expected (representative):
+  Network q1_default Created
+  Volume q1_college_data Created
+  Container college-db Started
+
+$ docker compose logs mariadb
+Expected: initialization messages, execution of init.sql, and finally a message containing "ready for connections". Wait for the final database server to be ready.
+
+$ docker exec college-db mariadb -uroot -proot123 -e "SELECT * FROM college.students ORDER BY id;"
+Expected:
+  id  name   department
+  1   Rahul  CSE
+  2   Amit   ECE
+  3   Priya  CSE
+  4   Sneha  IT
+  5   Arjun  ME
+
+A password-on-command-line warning may appear. These are lab credentials only.
+
+------------------------------------------------------------------------------
+Q1(d) Configure a named Docker volume to persist the database files.
+------------------------------------------------------------------------------
+Solution:
+
+The named volume is declared in compose.yaml:
+
+volumes:
+  college_data:
+
+The service mounts it at /var/lib/mysql, MariaDB's data directory.
+
+$ docker volume ls --filter name=q1_college_data
+Expected:
+  DRIVER    VOLUME NAME
+  local     q1_college_data
+
+$ docker inspect college-db --format '{{range .Mounts}}{{println .Type .Name .Destination}}{{end}}'
+Expected (relevant lines):
+  volume q1_college_data /var/lib/mysql
+  bind  /docker-entrypoint-initdb.d/init.sql
+
+The exact Compose volume prefix assumes the directory/project name is q1.
+
+------------------------------------------------------------------------------
+Q1(e) Remove and recreate the MariaDB container using the same volume.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker compose down
+Expected: college-db and q1_default removed. The named volume is retained.
+
+$ docker volume ls --filter name=q1_college_data
+Expected: q1_college_data still listed.
+
+$ docker compose up -d
+Expected: network created, container started; the existing volume is reused.
+
+$ docker compose logs mariadb
+Expected: ready for connections; no fresh execution of init.sql. Wait until ready.
+
+Do not use docker compose down -v here; that would delete the volume.
+
+------------------------------------------------------------------------------
+Q1(f) Verify that all previously inserted records are still available.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker exec college-db mariadb -uroot -proot123 -e "SELECT * FROM college.students ORDER BY id;"
+Expected:
+  id  name   department
+  1   Rahul  CSE
+  2   Amit   ECE
+  3   Priya  CSE
+  4   Sneha  IT
+  5   Arjun  ME
+
+$ docker exec college-db mariadb -uroot -proot123 -e "SELECT COUNT(*) AS total FROM college.students;"
+Expected:
+  total
+  5
+
+Result: All five records remain after the container is recreated.
+
+------------------------------------------------------------------------------
+Q1(g) Explain why the initialization script does not execute again when the
+      existing database volume is reused.
+------------------------------------------------------------------------------
+Solution:
+
+The official MariaDB image runs initialization scripts in /docker-entrypoint-initdb.d/ when initializing a new database data directory. When the existing volume is mounted, the entrypoint detects an initialized database and skips these scripts. This prevents recreating tables or inserting duplicate data on each restart.
+
+Core logic: Container lifecycle and data lifecycle are independent. A named volume survives normal container removal; it is not an independent backup. To change an existing schema, use a migration or SQL command rather than expecting init.sql to rerun.
+
+After recording outputs, optionally stop this experiment:
+$ docker compose stop
+Expected: the services stop; named volumes and configuration are retained.
