@@ -1,0 +1,12 @@
+services:
+  mariadb:
+    image: mariadb:11.4
+    container_name: college-db
+    environment:
+      MARIADB_ROOT_PASSWORD: root123
+    volumes:
+      - college_data:/var/lib/mysql
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+
+volumes:
+  college_data:
