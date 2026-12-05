@@ -1,0 +1,209 @@
+File: q8/app.py
+
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+FILE = Path("/data/records.txt")
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        data = FILE.read_text() if FILE.exists() else "No records"
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(data.encode())
+
+    def do_POST(self):
+        size = int(self.headers.get("Content-Length", 0))
+        data = self.rfile.read(size).decode()
+        with FILE.open("a") as f:
+            f.write(data + "\n")
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"Record saved")
+
+HTTPServer(("0.0.0.0", 8000), Handler).serve_forever()
+
+File: q8/Dockerfile
+
+FROM python:3.12-alpine
+WORKDIR /app
+COPY app.py .
+RUN mkdir -p /data
+EXPOSE 8000
+CMD ["python", "app.py"]
+
+$ docker build -t college-app:v1 .
+Expected: successful build, image tagged college-app:v1.
+$ docker image ls college-app
+Expected: repository college-app, tag v1, image ID and size (vary).
+
+The application stores records in a text file. GET reads the file; POST appends a record. It is a simple local lab application, not a hardened production HTTP server.
+
+------------------------------------------------------------------------------
+Q8(b) Run the application using a Docker container and store its important
+      data in a named volume.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker volume create college_app_data
+Expected: college_app_data
+$ docker run -d --name college-app -p 127.0.0.1:8088:8000 \
+  -v college_app_data:/data college-app:v1
+Expected: container ID.
+$ curl http://localhost:8088
+Expected for a fresh volume: No records
+
+------------------------------------------------------------------------------
+Q8(c) Generate sample application data and verify that it is stored in the
+      volume.
+------------------------------------------------------------------------------
+Solution:
+
+$ curl -d "Student: Rahul" http://localhost:8088
+Expected: Record saved
+$ curl -d "Student: Priya" http://localhost:8088
+Expected: Record saved
+$ curl -d "Student: Amit" http://localhost:8088
+Expected: Record saved
+
+$ curl http://localhost:8088
+Expected:
+  Student: Rahul
+  Student: Priya
+  Student: Amit
+
+$ docker exec college-app cat /data/records.txt
+Expected:
+  Student: Rahul
+  Student: Priya
+  Student: Amit
+
+The file is written inside the mounted volume, not only in the container's writable layer.
+
+------------------------------------------------------------------------------
+Q8(d) Save the Docker image as a TAR archive using docker save.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker save -o college-image.tar college-app:v1
+Expected: no terminal output on success; college-image.tar created.
+$ ls -lh college-image.tar
+Expected: a nonempty TAR file; actual size varies.
+
+The archive contains image layers and image metadata/tags, not the named volume.
+
+------------------------------------------------------------------------------
+Q8(e) Back up the persistent volume data.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker stop college-app
+Expected: college-app
+
+Stop the application before backup to prevent writes while the archive is being created.
+
+$ docker run --rm -v college_app_data:/data:ro -v "$PWD":/backup \
+  alpine tar -czf /backup/college-volume.tar.gz -C /data .
+Expected: no output on success (image pull messages may appear on first use); creates college-volume.tar.gz on the host.
+$ tar -tzf college-volume.tar.gz
+Expected:
+  ./
+  ./records.txt
+$ tar -xOzf college-volume.tar.gz ./records.txt
+Expected:
+  Student: Rahul
+  Student: Priya
+  Student: Amit
+$ ls -lh college-image.tar college-volume.tar.gz
+Expected: both nonempty archives listed.
+
+The temporary Alpine container mounts the source data read-only and writes a compressed backup to the host directory.
+
+------------------------------------------------------------------------------
+Q8(f) Transfer the image archive and volume backup to another Docker
+      environment.
+------------------------------------------------------------------------------
+Solution:
+
+On the source host (replace user and NEW_HOST_IP with real destination details):
+
+$ scp college-image.tar college-volume.tar.gz user@NEW_HOST_IP:~/
+Expected: both files transferred, progress reaching 100% for each. SSH must be enabled on the destination host.
+
+Optional integrity verification, run before transfer and compare on destination:
+$ sha256sum college-image.tar college-volume.tar.gz
+Expected: two SHA-256 checksums, one per file; the values should match on both hosts.
+
+The destination should have Docker installed and a compatible OS/CPU architecture. If a second physical host is unavailable, use a separate Docker-enabled Linux VM; do not claim a same-host recreation is a real inter-host migration.
+
+------------------------------------------------------------------------------
+Q8(g) Load the image using docker load and restore the volume data.
+------------------------------------------------------------------------------
+Solution:
+
+Run all remaining migration commands on the destination host. The example SCP command placed the files in its home directory.
+
+$ cd ~
+Expected: no output; current directory becomes the destination home directory.
+$ ls -lh college-image.tar college-volume.tar.gz
+Expected: both files present.
+$ docker load -i college-image.tar
+Expected: layer import messages and Loaded image: college-app:v1
+$ docker volume create college_app_data
+Expected: college_app_data
+
+Use a new, empty destination volume. If this name already holds important data, choose another volume and adjust the commands rather than overwriting it.
+
+$ docker run --rm -v college_app_data:/data -v "$PWD":/backup:ro \
+  alpine tar -xzf /backup/college-volume.tar.gz -C /data
+Expected: no output on success; records.txt restored inside the destination volume.
+$ docker run --rm -v college_app_data:/data:ro alpine cat /data/records.txt
+Expected:
+  Student: Rahul
+  Student: Priya
+  Student: Amit
+
+------------------------------------------------------------------------------
+Q8(h) Recreate and run the application on the new Docker host.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker run -d --name college-app -p 127.0.0.1:8088:8000 \
+  -v college_app_data:/data college-app:v1
+Expected: new destination container ID.
+$ docker ps --filter name=college-app
+Expected: college-app Up, 127.0.0.1:8088->8000/tcp.
+
+------------------------------------------------------------------------------
+Q8(i) Verify that the application works and its previously stored data is
+      available.
+------------------------------------------------------------------------------
+Solution:
+
+On the destination host:
+$ curl http://localhost:8088
+Expected:
+  Student: Rahul
+  Student: Priya
+  Student: Amit
+
+$ curl -d "Student: Sneha" http://localhost:8088
+Expected: Record saved
+$ curl http://localhost:8088
+Expected:
+  Student: Rahul
+  Student: Priya
+  Student: Amit
+  Student: Sneha
+
+Result: Previous records are preserved, and the migrated application can write new records.
+
+------------------------------------------------------------------------------
+Q8(j) Explain why transferring only the Docker image is insufficient when an
+      application uses persistent volumes.
+------------------------------------------------------------------------------
+Solution:
+
+Docker save includes the application image and its layers, but not external named volume contents or a container's writable layer. Important runtime data therefore requires its own backup and restoration. Application runtime configuration, environment variables, networks and secrets may also need to be recreated separately.
+
+Core logic: A complete migration transfers the executable application (image), persistent state (volume backup) and necessary runtime configuration.
