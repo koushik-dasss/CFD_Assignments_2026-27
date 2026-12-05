@@ -1,0 +1,169 @@
+Q6(a) Create a Docker Compose application containing separate Nginx and PHP-
+      FPM services.
+------------------------------------------------------------------------------
+Solution:
+
+File: q6/compose.yaml
+
+services:
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "127.0.0.1:8086:80"
+    volumes:
+      - ./index.php:/var/www/html/index.php:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - php
+
+  php:
+    image: php:8.3-fpm-alpine
+    volumes:
+      - ./index.php:/var/www/html/index.php:ro
+
+Nginx and PHP-FPM run in separate containers with the same application file mounted at the same path. Create index.php and nginx.conf before starting Compose.
+
+------------------------------------------------------------------------------
+Q6(b) Develop a PHP page that accepts two numbers and displays their sum.
+------------------------------------------------------------------------------
+Solution:
+
+File: q6/index.php
+
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Add Two Numbers</title>
+</head>
+<body>
+<h2>Add Two Numbers</h2>
+<form method="post">
+    <input type="number" name="a" step="any" required>
+    <input type="number" name="b" step="any" required>
+    <button type="submit">Add</button>
+</form>
+<?php
+if (isset($_POST['a'], $_POST['b'])) {
+    if (is_numeric($_POST['a']) && is_numeric($_POST['b'])) {
+        $sum = $_POST['a'] + $_POST['b'];
+        echo "<h3>Sum = $sum</h3>";
+    } else {
+        echo "Enter valid numbers.";
+    }
+}
+?>
+</body>
+</html>
+
+The form submits two numeric values using POST; the PHP runtime validates and adds them.
+
+------------------------------------------------------------------------------
+Q6(c) Configure Nginx to forward PHP requests to the PHP-FPM service using its
+      Compose service name.
+------------------------------------------------------------------------------
+Solution:
+
+File: q6/nginx.conf
+
+server {
+    listen 80;
+    root /var/www/html;
+    index index.php;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+
+    location ~ \.php$ {
+        try_files $uri =404;
+        include fastcgi_params;
+        fastcgi_pass php:9000;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+    }
+}
+
+Nginx forwards PHP requests to php:9000 using FastCGI. SCRIPT_FILENAME tells PHP-FPM which file to execute. The service name php is resolved by the Compose network.
+
+------------------------------------------------------------------------------
+Q6(d) Ensure that only the Nginx service publishes a port to the host.
+------------------------------------------------------------------------------
+Solution:
+
+The nginx service publishes 127.0.0.1:8086:80. PHP-FPM listens internally on port 9000 and has no ports mapping. Only Nginx is reachable through a published host port.
+
+------------------------------------------------------------------------------
+Q6(e) Start both services using Docker Compose.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker compose config --quiet
+Expected: no output, valid configuration.
+$ docker compose up -d
+Expected: network created and both php and nginx containers started.
+$ docker compose ps
+Expected (key fields):
+  SERVICE   STATUS   PORTS
+  nginx     Up       127.0.0.1:8086->80/tcp
+  php       Up       9000/tcp
+$ docker compose exec nginx nginx -t
+Expected: configuration file syntax is ok; test is successful.
+
+------------------------------------------------------------------------------
+Q6(f) Access the application through a web browser and verify the output.
+------------------------------------------------------------------------------
+Solution:
+
+Open http://localhost:8086 in a browser.
+Expected: page titled Add Two Numbers with two number fields and an Add button.
+
+Enter 20 and 30, then click Add.
+Expected browser output: Sum = 50
+
+$ curl -s -d "a=20&b=30" http://localhost:8086
+Expected: HTML response including <h3>Sum = 50</h3>.
+
+$ curl -s -d "a=-10&b=20" http://localhost:8086 | grep 'Sum ='
+Expected: <h3>Sum = 10</h3>
+
+$ curl -s -d "a=2.5&b=3.5" http://localhost:8086 | grep 'Sum ='
+Expected: <h3>Sum = 6</h3>
+
+Test cases:
+  a      b      sum
+  20     30     50
+  15     25     40
+  -10    20     10
+  2.5    3.5    6
+
+------------------------------------------------------------------------------
+Q6(g) Stop the PHP-FPM container and observe the behavior of the application.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker compose stop php
+Expected: php container stopped; nginx remains running.
+$ curl -i http://localhost:8086
+Expected: HTTP/1.1 502 Bad Gateway and an Nginx error page.
+$ docker compose ps -a
+Expected: nginx Up; php Exited.
+
+Nginx cannot reach its FastCGI upstream, so it cannot serve the dynamic PHP response.
+
+$ docker compose start php
+Expected: php container started.
+$ curl -s -d "a=20&b=30" http://localhost:8086 | grep 'Sum ='
+Expected after PHP-FPM is ready: <h3>Sum = 50</h3>.
+
+If the upstream container was recreated with a different IP and Nginx still resolves the old address, run:
+$ docker compose restart nginx
+Expected: nginx restarted; retry the request.
+
+------------------------------------------------------------------------------
+Q6(h) Explain why separating the web server and application runtime is useful
+      in a containerized environment.
+------------------------------------------------------------------------------
+Solution:
+
+Separating Nginx and PHP-FPM follows the separation-of-concerns principle. Nginx handles HTTP and static content; PHP-FPM executes dynamic PHP code. This enables independent version upgrades, scaling (with suitable load balancing), easier maintenance and troubleshooting, and improved isolation. The application runtime can remain on an internal network without a host port.
+
+Core logic: Browser -> HTTP -> Nginx -> FastCGI -> PHP-FPM -> response via Nginx.
