@@ -1,0 +1,210 @@
+File: q3/compose.yaml
+
+services:
+  mongo:
+    image: mongo:7
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: admin123
+      MONGO_INITDB_DATABASE: projectdb
+    volumes:
+      - mongo_data:/data/db
+      - ./init.js:/docker-entrypoint-initdb.d/init.js:ro
+    healthcheck:
+      test: ["CMD", "mongosh", "--host", "mongo", "-u", "projectuser", "-p", "project123", "--authenticationDatabase", "projectdb", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:3003:3000"
+    environment:
+      MONGO_URI: mongodb://projectuser:project123@mongo:27017/projectdb?authSource=projectdb
+      DB_NAME: projectdb
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+volumes:
+  mongo_data:
+
+File: q3/Dockerfile
+
+FROM node:22-alpine
+WORKDIR /app
+COPY package.json .
+RUN npm install
+COPY app.js .
+EXPOSE 3000
+CMD ["node", "app.js"]
+
+File: q3/package.json
+
+{
+  "name": "project-management",
+  "version": "1.0.0",
+  "dependencies": {
+    "express": "^4.21.2",
+    "mongodb": "^6.0.0"
+  }
+}
+
+The health check verifies connectivity using the application user before starting Node.js. Create the remaining files in (c)-(f) first.
+
+------------------------------------------------------------------------------
+Q3(b) Enable MongoDB authentication using environment variables.
+------------------------------------------------------------------------------
+Solution:
+
+The following environment variables are already set on the mongo service:
+
+MONGO_INITDB_ROOT_USERNAME: admin
+MONGO_INITDB_ROOT_PASSWORD: admin123
+MONGO_INITDB_DATABASE: projectdb
+
+The official image creates a root user in the admin authentication database and enables authentication. The root account is used only for administrative tasks. The Node.js app uses a restricted database user instead. The initialization variables and script take effect on a fresh data directory, not on an already initialized volume.
+
+------------------------------------------------------------------------------
+Q3(c) Create a database named projectdb and a collection named projects.
+------------------------------------------------------------------------------
+Solution:
+
+File: q3/init.js (first part)
+
+db = db.getSiblingDB("projectdb");
+db.createCollection("projects");
+
+Expected on initialization: database projectdb and collection projects are created. Append (d) and (e) to this file.
+
+------------------------------------------------------------------------------
+Q3(d) Insert at least five project records.
+------------------------------------------------------------------------------
+Solution:
+
+Append to init.js:
+
+db.projects.insertMany([
+    { id: 1, name: "Library System" },
+    { id: 2, name: "Student Portal" },
+    { id: 3, name: "Online Examination" },
+    { id: 4, name: "Attendance System" },
+    { id: 5, name: "College Website" }
+]);
+
+Expected: five documents inserted, each with an automatically generated MongoDB _id.
+
+------------------------------------------------------------------------------
+Q3(e) Create a database user with appropriate read/write permissions.
+------------------------------------------------------------------------------
+Solution:
+
+Append to init.js:
+
+db.createUser({
+    user: "projectuser",
+    pwd: "project123",
+    roles: [{ role: "readWrite", db: "projectdb" }]
+});
+
+Expected: user projectuser is created in projectdb with read/write access limited to that database.
+
+------------------------------------------------------------------------------
+Q3(f) Configure the Node.js application to obtain database connection
+      information through environment variables.
+------------------------------------------------------------------------------
+Solution:
+
+File: q3/app.js
+
+const express = require("express");
+const { MongoClient } = require("mongodb");
+
+const app = express();
+const client = new MongoClient(process.env.MONGO_URI);
+
+async function start() {
+    await client.connect();
+    const db = client.db(process.env.DB_NAME);
+
+    app.get("/", async (req, res) => {
+        try {
+            const projects = await db.collection("projects")
+                .find({}, { projection: { _id: 0 } })
+                .sort({ id: 1 }).toArray();
+            res.json(projects);
+        } catch (error) {
+            res.status(500).json({ error: "Database operation failed" });
+        }
+    });
+
+    app.listen(3000, "0.0.0.0", () => {
+        console.log("Server running on port 3000");
+    });
+}
+
+start().catch(error => {
+    console.error(error);
+    process.exit(1);
+});
+
+The connection URI and database name are provided at runtime by MONGO_URI and DB_NAME. Credentials are not hardcoded in the JavaScript. In production, use secrets or a protected environment configuration.
+
+------------------------------------------------------------------------------
+Q3(g) Ensure that both services communicate using their Compose service names.
+------------------------------------------------------------------------------
+Solution:
+
+Compose creates a shared default network and registers DNS names for its services. The application resolves mongo:27017; localhost inside app would refer to the app container itself. The app service is likewise reachable as app:3000 from the same network if needed.
+
+$ docker compose config --quiet
+Expected: no output, valid configuration.
+$ docker compose up -d --build
+Expected: app image built, network and volume created on first run, mongo healthy and app started.
+$ docker compose ps
+Expected (key fields):
+  SERVICE  STATUS          PORTS
+  app      Up              127.0.0.1:3003->3000/tcp
+  mongo    Up (healthy)    27017/tcp
+$ docker compose exec app node -e "require('dns').lookup('mongo', (e,a)=>{if(e) throw e; console.log(a)})"
+Expected: internal MongoDB IP, e.g. 172.20.0.2 (varies).
+
+------------------------------------------------------------------------------
+Q3(h) Verify that the application can retrieve project records from MongoDB.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker compose logs app
+Expected: Server running on port 3000
+
+$ curl http://localhost:3003
+Expected (JSON, normally one line):
+[
+  {"id":1,"name":"Library System"},
+  {"id":2,"name":"Student Portal"},
+  {"id":3,"name":"Online Examination"},
+  {"id":4,"name":"Attendance System"},
+  {"id":5,"name":"College Website"}
+]
+
+Browser: http://localhost:3003 shows the same JSON.
+
+$ docker compose exec mongo mongosh projectdb -u projectuser -p project123 --authenticationDatabase projectdb --quiet --eval 'db.projects.countDocuments()'
+Expected: 5
+
+$ docker compose exec mongo mongosh projectdb --quiet --eval 'db.projects.find().toArray()'
+Expected: MongoServerError: Command find requires authentication (or equivalent unauthorized error).
+
+Result: authenticated application reads five records, unauthenticated queries are rejected.
+
+------------------------------------------------------------------------------
+Q3(i) Explain why the database service does not need to publish its port
+      directly to the host.
+------------------------------------------------------------------------------
+Solution:
+
+The app and mongo services are members of the same Compose network. Docker's internal DNS resolves the service name mongo, and MongoDB listens on container port 27017. Therefore a host port mapping is not required for database access from Node.js. Publishing the database port would expose another access path; leaving it unpublished reduces the attack surface but does not replace authentication.
+
+Core logic: Service discovery + internal networking + least privilege. Only the application HTTP endpoint is published to the host.
