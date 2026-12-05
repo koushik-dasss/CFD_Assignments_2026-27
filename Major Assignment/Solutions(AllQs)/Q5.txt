@@ -1,0 +1,157 @@
+File: q5/app.js
+
+const express = require("express");
+const _ = require("lodash");
+
+const app = express();
+app.get("/", (req, res) => {
+    const message = _.upperCase("hello docker");
+    res.send(message);
+});
+app.listen(3000, "0.0.0.0", () => {
+    console.log("Server running on port 3000");
+});
+
+External packages: express provides HTTP routing; lodash provides upperCase().
+
+------------------------------------------------------------------------------
+Q5(b) Create a package.json file containing the application dependencies.
+------------------------------------------------------------------------------
+Solution:
+
+File: q5/package.json
+
+{
+  "name": "docker-cache-demo",
+  "version": "1.0.0",
+  "dependencies": {
+    "express": "^4.21.2",
+    "lodash": "^4.17.21"
+  }
+}
+
+File: q5/.dockerignore
+
+node_modules
+.git
+*.log
+
+This excludes unnecessary files from the build context.
+
+------------------------------------------------------------------------------
+Q5(c) Write an initial Dockerfile that copies all application files before
+      installing dependencies.
+------------------------------------------------------------------------------
+Solution:
+
+File: q5/Dockerfile (initial version)
+
+FROM node:22-alpine
+WORKDIR /app
+COPY . .
+RUN npm install
+EXPOSE 3000
+CMD ["node", "app.js"]
+
+The source code and dependency manifest are copied together before installing packages.
+
+------------------------------------------------------------------------------
+Q5(d) Build the image and record the build output.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker build --progress=plain -t cache-demo:v1 . 2>&1 | tee ../q5-initial.log
+Expected (representative BuildKit excerpt):
+  [2/4] WORKDIR /app
+  [3/4] COPY . .
+  [4/4] RUN npm install
+  ... DONE
+  ... naming to docker.io/library/cache-demo:v1
+
+Keep build logs outside q5 so they cannot invalidate the build context. In Bash, use set -o pipefail if checking the pipeline exit status.
+
+$ docker run --rm -d --name cache-test -p 127.0.0.1:3005:3000 cache-demo:v1
+Expected: container ID.
+$ curl http://localhost:3005
+Expected: HELLO DOCKER (retry if app is starting).
+$ docker stop cache-test
+Expected: cache-test (container auto-removed).
+
+------------------------------------------------------------------------------
+Q5(e) Modify only the application source code and rebuild the image.
+------------------------------------------------------------------------------
+Solution:
+
+Change only this line in app.js:
+    const message = _.upperCase("hello devops");
+
+$ docker build --progress=plain -t cache-demo:v2 . 2>&1 | tee ../q5-rebuild.log
+Expected (cache behavior):
+  WORKDIR /app     CACHED
+  COPY . .         DONE
+  RUN npm install  DONE (executes again)
+
+$ docker run --rm -d --name cache-test -p 127.0.0.1:3005:3000 cache-demo:v2
+Expected: container ID.
+$ curl http://localhost:3005
+Expected: HELLO DEVOPS
+$ docker stop cache-test
+Expected: cache-test
+
+The source change invalidates COPY . . and all dependent build steps.
+
+------------------------------------------------------------------------------
+Q5(f) Redesign the Dockerfile so that dependency installation takes place
+      before copying the application source code.
+------------------------------------------------------------------------------
+Solution:
+
+Replace q5/Dockerfile with the optimized version:
+
+FROM node:22-alpine
+WORKDIR /app
+COPY package.json ./
+RUN npm install
+COPY . .
+EXPOSE 3000
+CMD ["node", "app.js"]
+
+Only the dependency manifest is copied before npm install. Source files are copied afterward.
+
+------------------------------------------------------------------------------
+Q5(g) Rebuild the image and observe the Docker build-cache behavior.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker build --progress=plain -t cache-demo:optimized1 . 2>&1 | tee ../q5-optimized1.log
+Expected: successful initial optimized build; npm install normally executes to populate the new cache.
+
+Change only this line in app.js:
+    const message = _.upperCase("optimized docker");
+
+$ docker build --progress=plain -t cache-demo:optimized2 . 2>&1 | tee ../q5-optimized2.log
+Expected:
+  WORKDIR /app         CACHED
+  COPY package.json    CACHED
+  RUN npm install      CACHED
+  COPY . .             DONE
+
+$ docker run --rm -d --name cache-test -p 127.0.0.1:3005:3000 cache-demo:optimized2
+Expected: container ID.
+$ curl http://localhost:3005
+Expected: OPTIMIZED DOCKER
+$ docker stop cache-test
+Expected: cache-test
+
+The exact BuildKit numbering and elapsed time depend on the machine and existing cache. Compare the actual logs, not invented build durations.
+
+------------------------------------------------------------------------------
+Q5(h) Compare the two approaches and explain how Dockerfile instruction
+      ordering improves build efficiency.
+------------------------------------------------------------------------------
+Solution:
+
+Initial Dockerfile: COPY . . -> RUN npm install. Every source change invalidates the copy step and causes dependency installation to repeat.
+Optimized Dockerfile: COPY package.json -> RUN npm install -> COPY . . . When only source files change, the dependency layers remain cached. This reduces unnecessary work and usually shortens rebuild time.
+
+Core logic: Arrange expensive, infrequently changing instructions before frequently changing instructions. A changed instruction/input invalidates dependent cache entries. For production, commit package-lock.json, copy package.json and package-lock.json together and use npm ci for reproducible installs. This lab retains npm install to match the earlier solution.
