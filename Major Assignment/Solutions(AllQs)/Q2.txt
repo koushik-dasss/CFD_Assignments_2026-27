@@ -1,0 +1,160 @@
+$ docker volume create research_data
+Expected: research_data
+
+$ docker run -d --name research-db -e POSTGRES_PASSWORD=postgres123 \
+  -v research_data:/var/lib/postgresql/data postgres:17
+Expected: a container ID; image download messages if not already present.
+
+$ docker exec research-db pg_isready -U postgres
+Expected (once ready): /var/run/postgresql:5432 - accepting connections
+
+PostgreSQL 17 uses /var/lib/postgresql/data. The version is intentionally selected to match this mount path.
+
+------------------------------------------------------------------------------
+Q2(b) Create a database named research containing a table named projects with
+      at least five records.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker exec -it research-db psql -U postgres
+Expected: psql (17.x) and postgres=# prompt.
+
+Run these commands inside psql:
+
+CREATE DATABASE research;
+Expected: CREATE DATABASE
+
+\c research
+Expected: You are now connected to database "research" as user "postgres".
+
+CREATE TABLE projects (
+    id SERIAL PRIMARY KEY,
+    title VARCHAR(100),
+    domain VARCHAR(50)
+);
+Expected: CREATE TABLE
+
+INSERT INTO projects (title, domain) VALUES
+('Smart Attendance', 'AI'),
+('Secure Payment', 'Cyber Security'),
+('Cloud Storage', 'Cloud Computing'),
+('Smart Agriculture', 'IoT'),
+('Student Portal', 'Web Development');
+Expected: INSERT 0 5
+
+SELECT * FROM projects ORDER BY id;
+Expected:
+ id |       title        |      domain
+----+--------------------+-------------------
+  1 | Smart Attendance   | AI
+  2 | Secure Payment     | Cyber Security
+  3 | Cloud Storage      | Cloud Computing
+  4 | Smart Agriculture  | IoT
+  5 | Student Portal     | Web Development
+(5 rows)
+
+\q
+Expected: returns to host terminal.
+
+------------------------------------------------------------------------------
+Q2(c) Generate a logical database backup using pg_dump.
+------------------------------------------------------------------------------
+Solution:
+
+Run from q2 on the host (no -t option, since this is binary data):
+
+$ docker exec research-db pg_dump -U postgres -Fc research > research.dump
+Expected: no terminal output on success; research.dump is created on the host.
+
+$ ls -lh research.dump
+Expected: a nonempty file named research.dump; actual size varies.
+
+$ docker exec -i research-db pg_restore -l < research.dump
+Expected (excerpt): archive metadata and entries for TABLE public projects, TABLE DATA public projects, sequence and primary key constraint.
+
+For an additional verification before deleting the source, perform a test restore into a temporary database:
+$ docker exec research-db createdb -U postgres research_verify
+Expected: no output on success.
+$ docker exec -i research-db pg_restore -U postgres -d research_verify --exit-on-error < research.dump
+Expected: no output on success.
+$ docker exec research-db psql -U postgres -d research_verify -c "SELECT COUNT(*) FROM projects;"
+Expected: count = 5.
+
+-Fc creates a custom-format logical archive. Keep this archive outside the original volume.
+
+------------------------------------------------------------------------------
+Q2(d) Remove the original PostgreSQL container and its associated data volume
+      after preserving the backup.
+------------------------------------------------------------------------------
+Solution:
+
+WARNING: the following deletes the original lab database volume. Proceed only after the backup and test restore above succeed. Do not substitute the name of another volume.
+
+$ docker stop research-db
+Expected: research-db
+$ docker rm research-db
+Expected: research-db
+$ docker volume rm research_data
+Expected: research_data
+$ ls -lh research.dump
+Expected: the nonempty backup archive still exists on the host.
+
+------------------------------------------------------------------------------
+Q2(e) Create a new PostgreSQL container with a fresh volume.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker volume create research_new_data
+Expected: research_new_data
+
+$ docker run -d --name research-new-db -e POSTGRES_PASSWORD=postgres123 \
+  -e POSTGRES_DB=research \
+  -v research_new_data:/var/lib/postgresql/data postgres:17
+Expected: new container ID.
+
+$ docker exec research-new-db pg_isready -U postgres
+Expected after startup: /var/run/postgresql:5432 - accepting connections
+
+------------------------------------------------------------------------------
+Q2(f) Restore the database using the previously generated backup.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker exec -i research-new-db pg_restore -U postgres -d research \
+  --exit-on-error < research.dump
+Expected: no output on successful restoration; tables, records and sequences are recreated.
+
+Use a fresh database; restoring over existing objects can cause conflicts.
+
+------------------------------------------------------------------------------
+Q2(g) Verify that the restored database contains all the original records.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker exec research-new-db psql -U postgres -d research -c "SELECT * FROM projects ORDER BY id;"
+Expected:
+ id |       title        |      domain
+----+--------------------+-------------------
+  1 | Smart Attendance   | AI
+  2 | Secure Payment     | Cyber Security
+  3 | Cloud Storage      | Cloud Computing
+  4 | Smart Agriculture  | IoT
+  5 | Student Portal     | Web Development
+(5 rows)
+
+$ docker exec research-new-db psql -U postgres -d research -c "SELECT COUNT(*) FROM projects;"
+Expected:
+ count
+-------
+     5
+(1 row)
+
+Result: All original records are restored into a new container and volume.
+
+------------------------------------------------------------------------------
+Q2(h) Explain the difference between a Docker volume backup and a logical
+      database backup.
+------------------------------------------------------------------------------
+Solution:
+
+Docker volume backup: Copies physical files from a volume, using a tool such as tar or a coordinated storage snapshot. Usually restores the entire data directory and requires compatible database versions/configuration. Copying an active database directory without coordination may produce an inconsistent backup.
