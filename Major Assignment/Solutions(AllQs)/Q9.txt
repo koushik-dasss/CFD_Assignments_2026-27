@@ -1,0 +1,442 @@
+File: q9/compose.yaml
+
+services:
+  gitlab:
+    image: gitlab/gitlab-ce:latest
+    container_name: college-gitlab
+    hostname: gitlab.test
+    restart: unless-stopped
+    environment:
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'http://gitlab.test:8089'
+        gitlab_rails['gitlab_shell_ssh_port'] = 2222
+        registry_external_url 'http://gitlab.test:5050'
+        gitlab_rails['registry_enabled'] = true
+        registry_nginx['listen_https'] = false
+    ports:
+      - "127.0.0.1:8089:8089"
+      - "127.0.0.1:2222:22"
+      - "127.0.0.1:5050:5050"
+    volumes:
+      - gitlab_config:/etc/gitlab
+      - gitlab_logs:/var/log/gitlab
+      - gitlab_data:/var/opt/gitlab
+    shm_size: "256m"
+
+volumes:
+  gitlab_config:
+  gitlab_logs:
+  gitlab_data:
+
+Volume purposes:
+  gitlab_config -> GitLab configuration and keys
+  gitlab_logs   -> GitLab service logs
+  gitlab_data   -> repositories, databases and registry data
+
+$ docker compose config --quiet
+Expected: no output; exit status 0.
+$ docker compose up -d
+Expected: image pulled if necessary, q9_default network and three named volumes created on first run, college-gitlab started.
+$ docker compose logs -f gitlab
+Expected: initial configuration and service startup logs. Press Ctrl+C to exit the log display; this does not stop GitLab.
+$ docker ps --filter name=college-gitlab
+Expected after initialization: college-gitlab Up (healthy), with published ports 8089, 2222 and 5050.
+$ curl -s -o /dev/null -w '%{http_code}\n' http://gitlab.test:8089/users/sign_in
+Expected once ready: 200.
+$ docker volume ls --filter name=q9_gitlab
+Expected: q9_gitlab_config, q9_gitlab_logs, q9_gitlab_data.
+
+HTTP and loopback bindings are for this isolated local lab only; production requires HTTPS and a pinned supported GitLab version. The latest tag is kept for compatibility with the previous lab instructions; record the actual image version you use.
+
+------------------------------------------------------------------------------
+Q9(b) Access the GitLab web interface and create a project named
+      CollegeApplication.
+------------------------------------------------------------------------------
+Solution:
+
+$ docker exec college-gitlab cat /etc/gitlab/initial_root_password
+Expected: a file containing Password: <generated-password> on a fresh deployment. Do not include the actual password in a report. The initial password file may be removed automatically after the initial setup period; if absent, use the existing root password or GitLab's documented password reset procedure.
+
+Browser: http://gitlab.test:8089
+1. Sign in as root using the generated password; change it.
+2. Select New project -> Create blank project.
+3. Set Project name: CollegeApplication.
+4. Set Project slug: collegeapplication; namespace: root.
+5. Select Private visibility; leave Initialize repository with a README unchecked.
+6. Create project.
+
+Expected: the empty CollegeApplication project page and clone URLs, including an SSH URL for port 2222.
+
+------------------------------------------------------------------------------
+Q9(c) Create a simple application repository and push the source code to
+      GitLab.
+------------------------------------------------------------------------------
+Solution:
+
+From q9:
+$ mkdir -p CollegeApplication
+Expected: no output; directory created.
+$ cd CollegeApplication
+Expected: no output; enters project directory.
+
+File: app.py
+
+def add(a, b):
+    return a + b
+
+if __name__ == "__main__":
+    print("Sum =", add(10, 20))
+
+File: test_app.py
+
+import unittest
+from app import add
+
+class TestAddition(unittest.TestCase):
+    def test_addition(self):
+        self.assertEqual(add(10, 20), 30)
+
+if __name__ == "__main__":
+    unittest.main()
+
+File: Dockerfile
+
+FROM python:3.12-alpine
+WORKDIR /app
+COPY app.py test_app.py ./
+CMD ["python", "app.py"]
+
+File: .gitignore
+
+__pycache__/
+*.pyc
+*.tar
+*.tar.gz
+
+$ git init -b main
+Expected: Initialized empty Git repository in .../CollegeApplication/.git/
+
+If Git identity is not configured, set a local repository identity (replace the example name/email with your own):
+$ git config user.name "Student Name"
+Expected: no output.
+$ git config user.email "student@example.com"
+Expected: no output.
+
+$ git add .
+Expected: no output.
+$ git commit -m "Initial college application"
+Expected: [main (root-commit) <SHA>] Initial college application, with four files created.
+
+Pushing requires authentication, so complete (d) immediately below to finish this subpart.
+
+------------------------------------------------------------------------------
+Q9(d) Configure SSH authentication using a public-private key pair.
+------------------------------------------------------------------------------
+Solution:
+
+Generate a key pair on the host. Do not overwrite an existing key; if it already exists, reuse it or choose another filename consistently.
+$ ssh-keygen -t ed25519 -C "college-gitlab" -f ~/.ssh/id_ed25519_college
+Expected: prompts for passphrase; private key and public key generated, fingerprint and randomart displayed.
+$ cat ~/.ssh/id_ed25519_college.pub
+Expected: ssh-ed25519 <public-key-data> college-gitlab
+
+In GitLab, open your profile/preferences -> SSH Keys, paste the public key and save it. Never upload the private key.
+
+Append the following host entry to ~/.ssh/config (avoid duplicate entries):
+
+Host college-gitlab
+    HostName gitlab.test
+    User git
+    Port 2222
+    IdentityFile ~/.ssh/id_ed25519_college
+    IdentitiesOnly yes
+
+$ chmod 600 ~/.ssh/config ~/.ssh/id_ed25519_college
+Expected: no output; restrictive permissions set.
+
+$ ssh -T college-gitlab
+Expected: Welcome to GitLab, @root! Verify the host fingerprint when first connecting.
+
+Finish the source push from (c), while in q9/CollegeApplication:
+$ git remote add origin college-gitlab:root/collegeapplication.git
+Expected: no output.
+$ git push -u origin main
+Expected (excerpt):
+  To college-gitlab:root/collegeapplication.git
+   * [new branch] main -> main
+  branch 'main' set up to track 'origin/main'.
+
+Expected in GitLab: app.py, test_app.py, Dockerfile and .gitignore appear in the repository. SSH authenticates the user with a private/public key pair without sending the private key to the server.
+
+------------------------------------------------------------------------------
+Q9(e) Configure the GitLab Container Registry for storing application Docker
+      images.
+------------------------------------------------------------------------------
+Solution:
+
+Registry configuration was included in (a):
+  registry_external_url 'http://gitlab.test:5050'
+  gitlab_rails['registry_enabled'] = true
+
+The Docker daemon must be configured to accept the lab's HTTP-only registry. Edit /etc/docker/daemon.json on the host; merge this field into existing JSON rather than overwriting unrelated configuration.
+
+$ sudo nano /etc/docker/daemon.json
+Expected: opens the editor (no normal terminal output after saving and exiting).
+
+Required JSON field (complete example if the file was empty/nonexistent):
+{
+  "insecure-registries": ["gitlab.test:5050"]
+}
+
+$ sudo systemctl restart docker
+Expected: normally no output. May interrupt other containers; perform on the dedicated lab host.
+$ docker ps -a --filter name=college-gitlab
+Expected: GitLab listed; restart policy normally restarts it. If stopped, run:
+$ docker start college-gitlab
+Expected: college-gitlab
+
+Wait for GitLab to be ready again.
+$ docker info --format '{{json .RegistryConfig.IndexConfigs}}'
+Expected: an entry for gitlab.test:5050 with Secure=false (other entries may also appear).
+$ curl -i http://gitlab.test:5050/v2/
+Expected: HTTP 401 Unauthorized with a WWW-Authenticate challenge (the registry is reachable and requires credentials).
+
+In the GitLab project, enable Container Registry under project settings if necessary. Open Deploy -> Container Registry. Expected: a registry page, initially empty. The project registry path is normally gitlab.test:5050/root/collegeapplication.
+
+Production registries require TLS. Do not expose this HTTP lab service to an untrusted network or reuse production credentials here.
+
+------------------------------------------------------------------------------
+Q9(f) Install and register a GitLab Runner using the Shell Executor or Docker
+      Executor.
+------------------------------------------------------------------------------
+Solution:
+
+Install GitLab Runner on the same Ubuntu host, not inside the GitLab container. Shell Executor is selected so the runner can resolve gitlab.test through the host's /etc/hosts and use the host's Docker daemon.
+
+$ curl -fL https://packages.gitlab.com/install/repositories/runner/gitlab-runner/script.deb.sh -o runner-install.sh
+Expected: download completes; runner-install.sh created.
+$ less runner-install.sh
+Expected: script displayed for inspection; press q to quit.
+$ sudo bash runner-install.sh
+Expected: official package repository configured successfully.
+$ sudo apt install gitlab-runner -y
+Expected: GitLab Runner package installed and service configured.
+$ gitlab-runner --version
+Expected: version, revision, OS and architecture information.
+
+Choose a runner version compatible with the installed GitLab version (prefer matching major/minor in a controlled environment).
+
+$ sudo usermod -aG docker gitlab-runner
+Expected: no output.
+$ sudo systemctl restart gitlab-runner
+Expected: no output on success.
+$ sudo -u gitlab-runner docker info
+Expected: Docker client and server information without permission denied.
+
+In GitLab: CollegeApplication -> Settings -> CI/CD -> Runners -> New project runner (some versions also expose runners under Build). Enable Run untagged jobs and allow the runner to execute jobs on your main branch. Create the runner and obtain the generated authentication token beginning glrt-.
+
+$ sudo gitlab-runner register --url "http://gitlab.test:8089" --executor "shell"
+Expected: prompts for runner token and name; enter the generated authentication token, not a legacy registration token. Successful registration message and configuration saved in /etc/gitlab-runner/config.toml. Do not include the actual token in your report.
+
+$ sudo gitlab-runner verify
+Expected: Verifying runner... is valid (wording may vary).
+$ sudo gitlab-runner list
+Expected: registered runner with Executor=shell and URL=http://gitlab.test:8089.
+$ sudo systemctl is-active gitlab-runner
+Expected: active
+
+Expected in GitLab: runner online/available. Shell jobs execute directly on the host; Docker group access is effectively privileged. Use only trusted projects on this lab machine.
+
+------------------------------------------------------------------------------
+Q9(g) Create a .gitlab-ci.yml file containing at least three stages: Build,
+      Test, and Package.
+------------------------------------------------------------------------------
+Solution:
+
+File: q9/CollegeApplication/.gitlab-ci.yml
+
+stages:
+  - build
+  - test
+  - package
+
+variables:
+  IMAGE_TAG: "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA"
+
+build_image:
+  stage: build
+  script:
+    - docker build -t "$IMAGE_TAG" .
+    - docker save "$IMAGE_TAG" | gzip > image.tar.gz
+  artifacts:
+    paths:
+      - image.tar.gz
+    expire_in: 1 day
+
+test_application:
+  stage: test
+  dependencies:
+    - build_image
+  script:
+    - docker load -i image.tar.gz
+    - docker run --rm "$IMAGE_TAG" python -m unittest -v
+
+package_image:
+  stage: package
+  dependencies:
+    - build_image
+  script:
+    - docker load -i image.tar.gz
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - docker push "$IMAGE_TAG"
+  after_script:
+    - docker logout "$CI_REGISTRY"
+
+Stage logic:
+  Build   : Build the image and save a compressed image artifact.
+  Test    : Load that exact image and execute unit tests inside it.
+  Package : Load the image, authenticate and push it only if the preceding stage passes.
+
+GitLab's default on_success job behavior skips the Package stage when Test fails. The compressed artifact allows later jobs to load the exact built image even if the local image cache is unavailable. Docker load supports gzip archives. Ensure the GitLab instance/project artifact size limit accommodates the compressed Python Alpine image.
+
+------------------------------------------------------------------------------
+Q9(h) Configure the pipeline to build a Docker image and push it to the GitLab
+      Container Registry.
+------------------------------------------------------------------------------
+Solution:
+
+Predefined CI/CD variables supplied by GitLab when its registry is enabled:
+  CI_REGISTRY          - registry server address
+  CI_REGISTRY_IMAGE    - project image repository path
+  CI_REGISTRY_USER     - job-specific registry username
+  CI_REGISTRY_PASSWORD - job-specific registry password
+  CI_COMMIT_SHA        - full commit hash, used for the image tag
+
+From q9/CollegeApplication:
+$ git add .gitlab-ci.yml
+Expected: no output.
+$ git commit -m "Configure CI/CD pipeline"
+Expected: [main <SHA>] Configure CI/CD pipeline; one file created.
+$ git push origin main
+Expected: branch main updated on remote; pipeline created automatically.
+
+In GitLab, open Build -> Pipelines and inspect the latest pipeline/job logs.
+
+Expected BUILD job excerpt:
+  Successfully built/tagged <CI_REGISTRY_IMAGE>:<CI_COMMIT_SHA>
+  Uploading artifacts ... 201 Created
+  Job succeeded
+
+Expected TEST job excerpt:
+  Loaded image: <CI_REGISTRY_IMAGE>:<CI_COMMIT_SHA>
+  test_addition (test_app.TestAddition.test_addition) ... ok
+  ----------------------------------------------------------------------
+  Ran 1 test in <elapsed time>s
+  OK
+  Job succeeded
+
+Expected PACKAGE job excerpt:
+  Login Succeeded
+  The push refers to repository [gitlab.test:5050/root/collegeapplication]
+  <layer IDs>: Pushed (or Layer already exists)
+  <commit SHA>: digest: sha256:<digest> size: <size>
+  Job succeeded
+
+Expected pipeline: Build passed -> Test passed -> Package passed.
+Expected in Deploy -> Container Registry: one image tag matching the successful pipeline's commit SHA. Exact IDs, hashes and durations vary. The runner logs may contain Docker credential-storage warnings; use job-specific credentials only.
+
+------------------------------------------------------------------------------
+Q9(i) Modify the application to introduce a test failure, execute the
+      pipeline, and observe the result.
+------------------------------------------------------------------------------
+Solution:
+
+Introduce a deliberate logical bug by replacing app.py with:
+
+def add(a, b):
+    return a - b
+
+if __name__ == "__main__":
+    print("Sum =", add(10, 20))
+
+$ git add app.py
+Expected: no output.
+$ git commit -m "Introduce intentional test failure"
+Expected: [main <SHA>] Introduce intentional test failure; one file changed.
+$ git push origin main
+Expected: main updated; a new pipeline starts.
+
+Expected test job log:
+  test_addition (test_app.TestAddition.test_addition) ... FAIL
+  AssertionError: -10 != 30
+  Ran 1 test in <elapsed time>s
+  FAILED (failures=1)
+  ERROR: Job failed: exit status 1
+
+Expected pipeline: Build passed -> Test failed -> Package skipped.
+Expected registry: no new tag for the failed commit (the earlier successful image remains).
+
+The Docker image can build even when application logic is incorrect. Unit testing prevents this faulty version from being published.
+
+------------------------------------------------------------------------------
+Q9(j) Correct the error and verify that the pipeline completes successfully.
+------------------------------------------------------------------------------
+Solution:
+
+Restore the correct app.py:
+
+def add(a, b):
+    return a + b
+
+if __name__ == "__main__":
+    print("Sum =", add(10, 20))
+
+$ git add app.py
+Expected: no output.
+$ git commit -m "Fix addition function"
+Expected: [main <SHA>] Fix addition function; one file changed.
+$ git push origin main
+Expected: main updated; another pipeline starts.
+
+Expected test output: Ran 1 test; OK.
+Expected package output: Login Succeeded; image pushed with the new commit SHA tag; Job succeeded.
+
+Compare the three pipelines in GitLab:
+  Pipeline             Build    Test     Package
+  Initial correct      Passed   Passed   Passed
+  Intentional failure  Passed   Failed   Skipped
+  Corrected version    Passed   Passed   Passed
+
+Verify the corrected commit tag appears in Deploy -> Container Registry.
+Optional direct test on the lab host (the same Docker daemon used by Shell Runner):
+$ docker run --rm "gitlab.test:5050/root/collegeapplication:$(git rev-parse HEAD)"
+Expected: Sum = 30 (the successful build leaves this tagged image locally; if not available, authenticate and pull it first).
+
+Result: CI tests gate registry publication; the corrected application passes all three stages.
+
+------------------------------------------------------------------------------
+Q9(k) Explain how Mattermost integration can be used to notify team members
+      about code pushes, issue changes, and CI/CD pipeline status.
+------------------------------------------------------------------------------
+Solution:
+
+Mattermost is a collaboration/messaging platform. GitLab can use an incoming Mattermost webhook to send notifications for repository pushes, issue events and CI/CD pipeline status changes.
+
+Integration procedure (requires a reachable Mattermost server/workspace and permission to create webhooks):
+1. Create a Mattermost channel such as college-devops.
+2. In Mattermost, create an incoming webhook for that channel; copy its URL securely.
+3. In GitLab, open CollegeApplication -> Settings -> Integrations -> Mattermost notifications.
+4. Enable the integration, enter the webhook URL, select push, issue and pipeline events and configure the desired channel/options.
+5. Use the test option if offered, save the integration and trigger a selected event.
+
+Expected example messages (illustrative, not actual delivered notifications):
+  GitLab: New commit pushed to CollegeApplication/main.
+  GitLab: Issue updated in CollegeApplication.
+  GitLab: Pipeline failed at test_application.
+  GitLab: Pipeline succeeded for the corrected commit.
+
+The webhook endpoint must be reachable from GitLab; localhost inside its container is not the host. If a local Mattermost instance is used, configure a reachable service address and any required GitLab outbound webhook permissions specifically for that endpoint. Treat the webhook URL as a secret.
+
+Benefit: Team members receive timely notifications of changes and failures without manually checking GitLab. The question asks for an explanation of integration; Mattermost itself is not deployed in this lab solution.
+
+Core logic: GitLab manages source code and orchestrates jobs; GitLab Runner executes jobs; Container Registry stores images; webhooks communicate events. This pipeline implements continuous integration and automated delivery of a tested image, not automatic production deployment.
